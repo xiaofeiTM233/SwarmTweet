@@ -3,6 +3,7 @@ import React from 'react';
 import { Avatar, Space, Table, Typography } from 'antd';
 import type { TableProps } from 'antd';
 import dayjs from 'dayjs';
+import { parseHtml } from '@/components/textParser';
 
 const { Text, Link } = Typography;
 
@@ -44,6 +45,7 @@ const TweetTable: React.FC<TweetTableProps> = ({ tweets, loading, pagination }) 
       dataIndex: ['content', 'text'],
       key: 'text',
       ellipsis: true,
+      render: (text) => parseHtml(text ?? ''),
     },
     {
       title: '发布时间',

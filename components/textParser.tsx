@@ -14,7 +14,8 @@ interface Entity {
   data: any;
 }
 
-const parseHtml = (text: string): string => {
+// Twitter 返回的正文带 HTML 转义，实体的 start/end 按原始文本计算，所以只能逐段解码
+export const parseHtml = (text: string): string => {
   return text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 };
 
@@ -44,7 +45,7 @@ export const parseTweet = (tweet: ITweet): ParsedText => {
   if (tweetEntities?.mentions) tweetEntities.mentions.forEach(e => entities.push({ ...e, type: 'mention', data: e }));
   if (tweetEntities?.media) tweetEntities.media.forEach(e => entities.push({ ...e, type: 'media', data: e }));
 
-  if (entities.length === 0) return [text];
+  if (entities.length === 0) return [parseHtml(text)];
 
   // 按 start 索引对所有实体进行排序
   const sortedEntities = entities.sort((a, b) => a.start - b.start);

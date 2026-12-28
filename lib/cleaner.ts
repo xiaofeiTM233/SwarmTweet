@@ -133,6 +133,14 @@ const parseVgDate = (dateString: string): number => {
   return new Date(dateString).getTime();
 };
 // 共享清洗逻辑
+// 搜索与用户时间线会把推文分散在多条 instruction 的 entries 或 moduleItems 里，全部收集以免漏掉
+const collectEntries = (instructions: any): any[] => {
+  if (!Array.isArray(instructions)) return [];
+  return instructions.flatMap((instruction: any) => [
+    ...(instruction?.entries ?? []),
+    ...(instruction?.moduleItems ?? []).map((item: any) => item?.item),
+  ]);
+};
 const cleanVg = (entries: any[]): { tweets: ITweet[], users: IUser[], media: IMedia[] } => {
   const tweets: any[] = [];
   const users: any[] = [];
@@ -142,12 +150,39 @@ const cleanVg = (entries: any[]): { tweets: ITweet[], users: IUser[], media: IMe
     return { tweets: [], users: [], media: [] };
   }
   // 主提取函数
-  const traverseTweet = (tweetResult: any, isPrimary: boolean) => {
+  // 被限流的推文包在 TweetWithVisibilityResults.tweet 里，旧结构的 TweetTimeline 则包在 tweet_results.result 里
+  const unwrapTweet = (result: any): any => {
+    if (result?.__typename === 'TweetWithVisibilityResults') return unwrapTweet(result.tweet);
+    if (result?.__typename === 'TweetTimeline') return unwrapTweet(result.tweet_results?.result);
+    return result;
+  };
+  // 页面直出的推文把正文、时间与实体分散在 details 和 *_entities 里，折算成接口响应的旧结构后再统一清洗
+  const normalizeTweet = (result: any): any => {
+    if (!result?.details || result.legacy?.full_text) return result;
+    return {
+      ...result,
+      legacy: {
+        ...result.legacy,
+        full_text: result.details.full_text,
+        created_at: new Date(result.details.created_at_ms).toISOString(),
+        user_id_str: result.core?.user_results?.result?.rest_id,
+        entities: {
+          hashtags: result.details.hashtag_entities ?? [],
+          user_mentions: result.mention_entities ?? [],
+          urls: result.url_entities ?? [],
+          media: (result.media_entities2 ?? []).map((m: any) => ({ ...m, media_key: m.media_key ?? m.id_str })),
+        },
+      },
+      quoted_status_result: result.quoted_status_result ?? result.quoted_tweet_results,
+    };
+  };
+  const traverseTweet = (rawResult: any, isPrimary: boolean) => {
+    const tweetResult = normalizeTweet(unwrapTweet(rawResult));
     if (!tweetResult || !tweetResult.rest_id) return;
     tweets.push({ ...tweetResult, __isPrimary: isPrimary });
-    if (tweetResult.core?.user_results?.result) {
-      users.push(tweetResult.core.user_results.result);
-    }
+    const user = tweetResult.core?.user_results?.result;
+    // 直出结构的用户简介在 profile_bio 里，旧结构在 legacy.description 里
+    if (user) users.push(user.profile_bio && !user.legacy ? { ...user, legacy: { description: user.profile_bio.description } } : user);
     if (tweetResult.legacy?.entities?.media) {
       media.push(...tweetResult.legacy.entities.media);
     }
@@ -198,7 +233,7 @@ const cleanVg = (entries: any[]): { tweets: ITweet[], users: IUser[], media: IMe
       const entities = noteEntitySet
         ? [
             ...(noteEntitySet.urls || []),
-            ...(t.legacy?.entities?.urls || []).filter((e: any) => e.media_key).map((e: any) => {
+            ...[...(t.legacy?.entities?.urls || []), ...(t.legacy?.entities?.media || [])].filter((e: any) => e.media_key).map((e: any) => {
               const range = findUrlRange(note.text, e.url);
               return range ? { ...e, indices: range } : e;
             }),
@@ -236,8 +271,8 @@ const cleanVg = (entries: any[]): { tweets: ITweet[], users: IUser[], media: IMe
 
 // === vg 格式清洗逻辑 ===
 export const cleanVgData = (rawData: any): { tweets: ITweet[], users: IUser[], media: IMedia[] } => {
-  const entries = rawData?.data?.search_by_raw_query?.search_timeline?.timeline?.instructions?.[0]?.entries;
-  return cleanVg(entries);
+  const instructions = rawData?.data?.search_by_raw_query?.search_timeline?.timeline?.instructions;
+  return cleanVg(collectEntries(instructions));
 };
 // 判断是否为 vg 格式
 export const isVgFormat = (data: any): boolean => {
@@ -247,9 +282,7 @@ export const isVgFormat = (data: any): boolean => {
 // === vgu 格式清洗逻辑 ===
 export const cleanVguData = (rawData: any): { tweets: ITweet[], users: IUser[], media: IMedia[] } => {
   const instructions = rawData?.data?.user?.result?.timeline?.timeline?.instructions;
-  const lastInstruction = Array.isArray(instructions) ? instructions[instructions.length - 1] : undefined;
-  const entries = lastInstruction?.entries;
-  return cleanVg(entries);
+  return cleanVg(collectEntries(instructions));
 };
 // 判断是否为 vgu 格式
 export const isVguFormat = (data: any): boolean => {
